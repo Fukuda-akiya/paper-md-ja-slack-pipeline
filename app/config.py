@@ -20,6 +20,13 @@ LOGS_DIR.mkdir(exist_ok=True)
 ANTHROPIC_API_KEY: str = os.environ.get("ANTHROPIC_API_KEY", "")
 ANTHROPIC_MODEL: str = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6")
 
+# --- Gemini ---
+GEMINI_API_KEY: str = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_MODEL: str = os.environ.get("GEMINI_MODEL", "gemini-1.5-flash")
+
+# --- 翻訳バックエンド: "anthropic" | "gemini" ---
+TRANSLATION_BACKEND: str = os.environ.get("TRANSLATION_BACKEND", "anthropic")
+
 # --- Slack ---
 SLACK_BOT_TOKEN: str = os.environ.get("SLACK_BOT_TOKEN", "")
 SLACK_APP_TOKEN: str = os.environ.get("SLACK_APP_TOKEN", "")

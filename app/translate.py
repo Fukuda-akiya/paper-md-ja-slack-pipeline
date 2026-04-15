@@ -1,15 +1,19 @@
-"""Markdownの日本語翻訳（チャンク分割＋Anthropic API）"""
+"""Markdownの日本語翻訳（Anthropic / Gemini バックエンド切り替え対応）"""
 from __future__ import annotations
 
 import re
-import time
-from typing import Generator
 
-import anthropic
 from tenacity import retry, stop_after_attempt, wait_exponential
 from rich.console import Console
 
-from app.config import ANTHROPIC_API_KEY, ANTHROPIC_MODEL, MAX_CHARS_PER_CHUNK
+from app.config import (
+    ANTHROPIC_API_KEY,
+    ANTHROPIC_MODEL,
+    GEMINI_API_KEY,
+    GEMINI_MODEL,
+    MAX_CHARS_PER_CHUNK,
+    TRANSLATION_BACKEND,
+)
 
 console = Console(stderr=True)
 
@@ -29,12 +33,12 @@ SYSTEM_PROMPT = """\
 """
 
 
+# ------------------------------------------------------------------ #
+#  チャンク分割                                                        #
+# ------------------------------------------------------------------ #
+
 def split_into_chunks(markdown: str, max_chars: int = MAX_CHARS_PER_CHUNK) -> list[str]:
-    """
-    見出し境界でMarkdownをチャンク分割する。
-    max_charsを超える場合は段落境界で分割。
-    """
-    # 見出し行でスプリット
+    """見出し境界でMarkdownをチャンク分割。超過分は段落境界で再分割。"""
     heading_pattern = re.compile(r"^(#{1,6}\s.+)$", re.MULTILINE)
     parts: list[str] = []
     last = 0
@@ -44,14 +48,12 @@ def split_into_chunks(markdown: str, max_chars: int = MAX_CHARS_PER_CHUNK) -> li
         last = m.start()
     parts.append(markdown[last:])
 
-    # max_chars を超えるパートを段落境界で再分割
     chunks: list[str] = []
     for part in parts:
         if len(part) <= max_chars:
             if part.strip():
                 chunks.append(part)
         else:
-            # 段落境界(\n\n)で分割
             paragraphs = re.split(r"\n{2,}", part)
             current = ""
             for para in paragraphs:
@@ -66,42 +68,92 @@ def split_into_chunks(markdown: str, max_chars: int = MAX_CHARS_PER_CHUNK) -> li
     return [c for c in chunks if c.strip()]
 
 
+# ------------------------------------------------------------------ #
+#  Anthropic バックエンド                                             #
+# ------------------------------------------------------------------ #
+
 @retry(stop=stop_after_attempt(4), wait=wait_exponential(multiplier=2, min=3, max=30))
-def _translate_chunk(client: anthropic.Anthropic, chunk: str) -> str:
-    """1チャンクをAnthropicで翻訳"""
+def _translate_chunk_anthropic(client, chunk: str) -> str:
+    import anthropic
     message = client.messages.create(
         model=ANTHROPIC_MODEL,
         max_tokens=8192,
         system=SYSTEM_PROMPT,
-        messages=[
-            {
-                "role": "user",
-                "content": f"以下のMarkdownを日本語に翻訳してください:\n\n{chunk}",
-            }
-        ],
+        messages=[{"role": "user", "content": f"以下のMarkdownを日本語に翻訳してください:\n\n{chunk}"}],
     )
     return message.content[0].text
 
 
-def translate_markdown(markdown: str) -> str:
-    """Markdown全体を翻訳して返す"""
+def _translate_all_anthropic(chunks: list[str]) -> list[str]:
     if not ANTHROPIC_API_KEY:
-        raise RuntimeError("ANTHROPIC_API_KEY が設定されていません")
-
+        raise RuntimeError(
+            "ANTHROPIC_API_KEY が設定されていません。"
+            " .env を確認するか TRANSLATION_BACKEND=gemini を設定してください。"
+        )
+    import anthropic
     client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    results = []
+    for i, chunk in enumerate(chunks, 1):
+        console.log(f"  [Anthropic] チャンク {i}/{len(chunks)} ({len(chunk)} chars)...")
+        try:
+            results.append(_translate_chunk_anthropic(client, chunk))
+        except Exception as e:
+            console.log(f"  [red]チャンク {i} 失敗[/]: {e}")
+            results.append(f"<!-- 翻訳失敗: {e} -->\n{chunk}")
+    return results
+
+
+# ------------------------------------------------------------------ #
+#  Gemini バックエンド                                                #
+# ------------------------------------------------------------------ #
+
+@retry(stop=stop_after_attempt(4), wait=wait_exponential(multiplier=2, min=3, max=30))
+def _translate_chunk_gemini(client, chunk: str) -> str:
+    prompt = f"{SYSTEM_PROMPT}\n\n以下のMarkdownを日本語に翻訳してください:\n\n{chunk}"
+    response = client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=prompt,
+    )
+    return response.text
+
+
+def _translate_all_gemini(chunks: list[str]) -> list[str]:
+    if not GEMINI_API_KEY:
+        raise RuntimeError(
+            "GEMINI_API_KEY が設定されていません。"
+            " Google AI Studio (aistudio.google.com) で無料キーを取得して .env に設定してください。"
+        )
+    from google import genai
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    results = []
+    for i, chunk in enumerate(chunks, 1):
+        console.log(f"  [Gemini] チャンク {i}/{len(chunks)} ({len(chunk)} chars)...")
+        try:
+            results.append(_translate_chunk_gemini(client, chunk))
+        except Exception as e:
+            console.log(f"  [red]チャンク {i} 失敗[/]: {e}")
+            results.append(f"<!-- 翻訳失敗: {e} -->\n{chunk}")
+    return results
+
+
+# ------------------------------------------------------------------ #
+#  公開インターフェース                                               #
+# ------------------------------------------------------------------ #
+
+def translate_markdown(markdown: str) -> str:
+    """Markdown全体を翻訳して返す。バックエンドは TRANSLATION_BACKEND で切り替え。"""
     chunks = split_into_chunks(markdown)
     total = len(chunks)
-    translated_parts: list[str] = []
+    console.log(f"[blue]翻訳開始[/] (backend={TRANSLATION_BACKEND}, {total} チャンク)")
 
-    console.log(f"[blue]翻訳開始[/]: {total} チャンク")
-    for i, chunk in enumerate(chunks, 1):
-        console.log(f"  チャンク {i}/{total} ({len(chunk)} chars)...")
-        try:
-            translated = _translate_chunk(client, chunk)
-            translated_parts.append(translated)
-        except Exception as e:
-            console.log(f"  [red]チャンク {i} 翻訳失敗[/]: {e}")
-            # 失敗チャンクは原文を保持
-            translated_parts.append(f"<!-- 翻訳失敗: {e} -->\n{chunk}")
+    if TRANSLATION_BACKEND == "gemini":
+        translated_parts = _translate_all_gemini(chunks)
+    elif TRANSLATION_BACKEND == "anthropic":
+        translated_parts = _translate_all_anthropic(chunks)
+    else:
+        raise RuntimeError(
+            f"不明な TRANSLATION_BACKEND: '{TRANSLATION_BACKEND}'"
+            " ('anthropic' または 'gemini' を指定してください)"
+        )
 
     return "\n\n".join(translated_parts)
