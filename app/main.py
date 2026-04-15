@@ -29,6 +29,15 @@ def run(
     start_time = time.time()
     console.print(Panel("[bold blue]paper-jp パイプライン開始[/]", expand=False))
 
+    # ---- Step 0: Slack ホワイトリスト検証（フェイルファスト） ----
+    if not no_slack and slack_user:
+        try:
+            from app.notify_slack import _check_allowed_user
+            _check_allowed_user(slack_user)
+        except (ValueError, PermissionError) as e:
+            console.print(f"[red bold]Slack 送信拒否:[/] {e}")
+            raise typer.Exit(code=1)
+
     # ---- Step 1: ソース決定 ----
     if not source and not query:
         console.print("[red]--source または --query のどちらかを指定してください[/]")
@@ -138,9 +147,23 @@ def run(
         with Progress(SpinnerColumn(), TextColumn("{task.description}"), console=console) as progress:
             task = progress.add_task("Slack通知送信中...", total=None)
             try:
-                from app.notify_slack import send_notification
-                send_notification(slack_user, meta, output_files, elapsed)
+                from app.notify_slack import send_results_dm
+                send_results_dm(
+                    slack_user=slack_user,
+                    title=meta.title,
+                    paper_meta={
+                        "first_author": meta.first_author,
+                        "journal": meta.journal,
+                        "year": meta.year,
+                    },
+                    file_paths=[str(p) for p in output_files],
+                    elapsed_sec=elapsed,
+                )
                 progress.update(task, description="[green]Slack通知完了[/]")
+            except (ValueError, PermissionError) as e:
+                progress.stop()
+                console.print(f"[red bold]Slack 送信拒否:[/] {e}")
+                raise typer.Exit(code=1)
             except Exception as e:
                 progress.stop()
                 console.print(f"[yellow]Slack通知失敗[/]: {e}")
@@ -178,15 +201,17 @@ def _handle_error(exc: Exception, step: str, slack_user: str, start_time: float)
     console.print(f"[red]{error_msg}[/]")
     if slack_user:
         try:
-            from app.notify_slack import send_notification
-            from app.metadata import PaperMetadata
-            send_notification(
-                slack_user,
-                PaperMetadata(),
-                [],
-                time.time() - start_time,
+            from app.notify_slack import send_results_dm
+            send_results_dm(
+                slack_user=slack_user,
+                title="",
+                paper_meta={},
+                file_paths=[],
+                elapsed_sec=time.time() - start_time,
                 error=error_msg,
             )
+        except (ValueError, PermissionError) as e:
+            console.print(f"[yellow]エラー通知スキップ（送信権限なし）: {e}[/]")
         except Exception:
             pass
 

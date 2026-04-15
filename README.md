@@ -47,14 +47,64 @@ SLACK_APP_TOKEN=xapp-...
 ## Slack App 作成手順
 
 1. [api.slack.com/apps](https://api.slack.com/apps) → **Create New App** → From scratch
-2. **OAuth & Permissions** → **Bot Token Scopes** に以下を追加:
-   - `chat:write` — メッセージ送信
-   - `files:write` — ファイル添付
-   - `im:write` — DM チャンネルオープン
-   - `users:read` — ユーザー情報（任意）
+2. **OAuth & Permissions** → **Bot Token Scopes** に以下**3つのみ**を追加（最小権限）:
+
+   | スコープ | 用途 |
+   |---------|------|
+   | `chat:write` | メッセージ送信 |
+   | `files:write` | ファイル添付 |
+   | `im:write` | DM チャンネルオープン |
+
+   > **`users:read` は不要です。** このツールはユーザー情報を検索せず、指定された User ID に直接 DM します。
+
 3. **Install to Workspace** → `xoxb-...` トークンを `.env` の `SLACK_BOT_TOKEN` に設定
-4. **Socket Mode** を有効にして App-Level Token (`xapp-...`) を `SLACK_APP_TOKEN` に設定（任意）
-5. DM 受信ユーザーの **User ID** を確認（プロフィール → 「メンバーIDをコピー」）
+4. DM 受信ユーザーの **User ID** を確認（Slack プロフィール → 「・・・」→「メンバーIDをコピー」）
+5. `.env` の `SLACK_ALLOWED_USER_IDS` にそのIDを追加
+
+---
+
+## セキュリティ設定（重要）
+
+### ホワイトリスト（送信先制限）
+
+`SLACK_ALLOWED_USER_IDS` に送信を許可するユーザーIDのみを列挙します。
+
+```
+SLACK_ALLOWED_USER_IDS=U01234567,U08999999
+```
+
+- **未設定** または **リスト外のユーザー** が `--slack-user` で指定された場合、送信を拒否して終了コード `1` で終了します
+- 誤送信・意図しない送信先へのデータ漏洩を防ぎます
+
+### .env の取り扱い
+
+```bash
+# .env はコミット禁止（.gitignore に追加）
+echo ".env" >> .gitignore
+```
+
+- `.env` ファイルには `SLACK_BOT_TOKEN` などの秘密情報が含まれます
+- **絶対に Git にコミットしないでください**
+- ログ出力・例外メッセージにトークン生値は含まれません（マスク処理済み）
+
+### 監査ログ
+
+送信のたびに `logs/notify_audit.log` に記録されます：
+
+```json
+{"timestamp": "2024-01-01T12:00:00Z", "slack_user": "U01234567", "paper_id": "Smith_Nature_2024", "sent_files": ["Smith_Nature_2024.en.md"], "status": "success"}
+```
+
+- `status`: `success`（添付成功）/ `fallback`（テキスト通知）/ `failed`（送信失敗）
+- 論文本文・トークンは記録されません
+- `logs/` ディレクトリは `.gitignore` に追加推奨
+
+### トークン漏洩時の対応
+
+1. [api.slack.com/apps](https://api.slack.com/apps) → 対象アプリ → **OAuth & Permissions**
+2. **Revoke Token** でトークンを即時無効化
+3. **Reinstall App** で新しいトークンを発行
+4. `.env` の `SLACK_BOT_TOKEN` を更新
 
 ---
 
